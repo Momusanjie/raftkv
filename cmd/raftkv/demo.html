@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>raftkv</title>
+<style>
+  :root { --bg:#10130f; --panel:#1a1f19; --line:#313a30; --ink:#edf1ea; --dim:#9aa697; --go:#a6e36e; --bad:#ff7a66; --warn:#f3c55b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui,sans-serif; }
+  main { max-width:1100px; margin:auto; padding:40px 24px; }
+  h1 { font-size:28px; margin:0; letter-spacing:-.02em; }
+  p { color:var(--dim); margin:6px 0 28px; max-width:62ch; }
+  .totals { display:grid; grid-template-columns:repeat(3,1fr); border:1px solid var(--line); border-radius:12px; margin-bottom:24px; }
+  .totals div { padding:18px 22px; }
+  .totals div + div { border-left:1px solid var(--line); }
+  .totals b { display:block; font-size:34px; line-height:1.15; font-variant-numeric:tabular-nums; }
+  .totals span { color:var(--dim); font-size:14px; }
+  #servers { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+  .server { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .server.leader { border-color:var(--go); }
+  .server.down { opacity:.65; border-style:dashed; }
+  .server h2 { font-size:16px; margin:0; }
+  .role { font-size:14px; color:var(--dim); }
+  .leader .role { color:var(--go); } .down .role { color:var(--bad); } .cut .role { color:var(--warn); }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; margin:12px 0; font-size:14px; }
+  dt { color:var(--dim); } dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
+  button { font:inherit; font-size:14px; color:var(--ink); background:transparent; border:1px solid var(--line); border-radius:8px; padding:7px 14px; cursor:pointer; }
+  button:hover { border-color:var(--ink); }
+  button:focus-visible { outline:2px solid var(--go); outline-offset:2px; }
+  .server button { width:100%; }
+  .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:24px; }
+  .actions .main { background:var(--go); color:#10130f; border-color:var(--go); font-weight:600; }
+  #note { min-height:24px; margin:16px 0 0; }
+  .bad { color:var(--bad); }
+  @media (max-width:600px) { .totals { grid-template-columns:1fr; } .totals div + div { border-left:0; border-top:1px solid var(--line); } }
+</style>
+<main>
+  <h1>raftkv</h1>
+  <p>Each box is a separate process on this machine with its own disk log. A client is writing to them right now. Kill any you like: a write that was confirmed must still be there afterwards.</p>
+  <div class="totals">
+    <div><b id="acked">0</b><span>writes confirmed</span></div>
+    <div><b id="checked">0</b><span>read back and compared</span></div>
+    <div><b id="lost">0</b><span>confirmed writes lost</span></div>
+  </div>
+  <div id="servers"></div>
+  <div class="actions">
+    <button class="main" data-do="killleader">Kill the leader</button>
+    <button data-do="isolate">Cut off the leader's network</button>
+    <button data-do="blackout">Kill every server</button>
+    <button data-do="repair">Repair everything</button>
+  </div>
+  <p id="note" role="status"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const act = (what) => fetch('/do/' + what, { method: 'POST', headers: { 'X-Raftkv': '1' } }).then(refresh);
+document.addEventListener('click', (e) => { if (e.target.dataset.do) act(e.target.dataset.do); });
+
+const cards = [];
+function card(i) {
+  const el = document.createElement('section');
+  el.innerHTML = `<h2>Server ${i + 1}</h2><div class="role"></div>
+    <dl><dt>Term</dt><dd></dd><dt>Log</dt><dd></dd><dt>Applied</dt><dd></dd><dt>Snapshot</dt><dd></dd></dl><button></button>`;
+  $('servers').append(el);
+  return cards[i] = { el, role: el.querySelector('.role'), values: el.querySelectorAll('dd'), button: el.querySelector('button') };
+}
+function show(s, i) {
+  const c = cards[i] ?? card(i), st = s.status, cut = st?.cut.length > 0;
+  c.el.className = ['server', !s.up && 'down', st?.role === 'leader' && 'leader', cut && 'cut'].filter(Boolean).join(' ');
+  c.role.textContent = !s.up ? 'killed' : !st ? 'starting' : st.role + (cut ? ', cut off from ' + st.cut.join(', ') : '');
+  [st?.term, st?.last, st?.applied, st?.snapshot].forEach((v, k) => { c.values[k].textContent = v?.toLocaleString() ?? '–'; });
+  c.button.textContent = s.up ? 'Kill' : 'Restart';
+  c.button.dataset.do = (s.up ? 'kill?id=' : 'restart?id=') + (i + 1);
+}
+async function refresh() {
+  try {
+    const d = await (await fetch('/state')).json();
+    d.servers.forEach(show);
+    for (const k of ['acked', 'checked', 'lost']) $(k).textContent = d[k].toLocaleString();
+    $('lost').className = d.lost ? 'bad' : '';
+    const up = d.servers.filter((s) => s.up).length, need = Math.floor(d.servers.length / 2) + 1;
+    $('note').textContent = d.stallMs < 400 ? '' : up < need
+      ? `Writes are paused: ${up} of ${d.servers.length} servers are up and a majority needs ${need}. Pausing is correct, because confirming a write now could lose it.`
+      : 'Writes are paused while the servers elect a new leader.';
+  } catch { $('note').textContent = 'The demo is not running. Start it again with: raftkv demo'; }
+}
+(async function loop() { await refresh(); setTimeout(loop, 150); })();
+</script>
+</html>

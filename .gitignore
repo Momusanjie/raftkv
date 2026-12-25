@@ -1,0 +1,25 @@
+# Build output and database files
+/bin/
+/data/
+*.log
+*.test
+*.out
+*.prof
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials*.json
+
+# Personal tool and editor settings
+.claude/
+.claude-flow/
+.swarm/
+.mcp.json
+.vercel/
+.vscode/
+.idea/
+.DS_Store
